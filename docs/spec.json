@@ -1,6 +1,6 @@
 {
  "schema": "ilf.spec.v1",
- "scope": "adoq POC: Rust service+CLI that auto-retargets/rebases stacked ADO PRs and runs a batched merge queue, proven end-to-end against a local ADO REST digital twin and real bare git repos.",
+ "scope": "adoq MVP: Rust service+CLI that auto-retargets/rebases stacked ADO PRs and runs a batched merge queue; runs against a local ADO REST twin in tests and against a real org through the same code path (HTTPS git with PAT, configured build definition).",
  "user_stories": [
   {
    "id": "US1",
@@ -8,7 +8,7 @@
   },
   {
    "id": "US2",
-   "text": "As a maintainer I tag PRs for the queue and they merge in order only after a green build on the merged result."
+   "text": "As a maintainer I label PRs for the queue and they merge in order only after a green build of the merged result on my own pipeline."
   },
   {
    "id": "US3",
@@ -20,12 +20,13 @@
   }
  ],
  "non_goals": [
-  "Real ADO org calls or credentials",
-  "Webhooks (polling only)",
   "Web UI",
-  "Policy/permission emulation in the twin",
-  "Multi-repo, multi-tenant hosting",
-  "Marketplace extension packaging"
+  "Marketplace extension packaging",
+  "Multi-repo hosting (phase P3)",
+  "Webhooks (phase P2)",
+  "Policy/permission emulation in the twin (phase P2)",
+  "Real-org calls in automated tests",
+  "No UI invariants: no web UI, so Bombadil does not apply"
  ],
  "acceptance_criteria": [
   {
@@ -92,6 +93,41 @@
    "id": "AC13",
    "text": "Repo holds twins/ado/ README naming the Microsoft Learn pages followed and a LICENSE (MIT).",
    "verify": "test -f twins/ado/README.md && grep -q 'learn.microsoft.com' twins/ado/README.md && test -f LICENSE"
+  },
+  {
+   "id": "AC14",
+   "text": "Git over HTTPS with PAT: adoq clones, rebases and force-pushes with lease through the twin's smart-HTTP endpoint that requires Basic auth; the PAT never appears in spawned git argv, .git/config, logs, telemetry or the db; a wrong PAT exits non-zero with a message that omits it.",
+   "verify": "cargo test -p adoq --test git_auth"
+  },
+  {
+   "id": "AC15",
+   "text": "Build definition: the queue build POST carries definition.id from ADOQ_BUILD_DEFINITION; with a non-empty queue and no id, adoq exits non-zero with a clear message and makes no mutating call.",
+   "verify": "cargo test -p adoq --test queue build_definition"
+  },
+  {
+   "id": "AC16",
+   "text": "A rebase that failed on a transient git error is retried next tick and succeeds; a real conflict is not retried until the child's tip changes.",
+   "verify": "cargo test -p adoq --test stacking retry"
+  },
+  {
+   "id": "AC17",
+   "text": "Idle tick lists only active PRs: a twin repo with 500 completed and 3 active PRs costs at most 10 read requests per tick; a completed parent is fetched by id only while a child still targets it.",
+   "verify": "cargo test -p adoq --test polling"
+  },
+  {
+   "id": "AC18",
+   "text": "scripts/smoke.sh passes against the twin (JSON summary line, exit 0) and prints 'skipped' for the real-org part when ADOQ_REAL_URL is unset.",
+   "verify": "bash scripts/smoke.sh | tail -1 | python3 -c 'import sys,json;d=json.loads(sys.stdin.read());assert d[\"twin\"]==\"pass\" and d[\"real\"]==\"skipped\"'"
+  },
+  {
+   "id": "AC19",
+   "text": "docs/compare.md exists, names wshm and Pro-Sharp with licence and file paths read, and README states the build-vs-contribute decision.",
+   "verify": "test -f docs/compare.md && grep -qi wshm docs/compare.md && grep -qi pro-sharp docs/compare.md && grep -qi 'decision' README.md"
+  },
+  {
+   "id": "AC20",
+   "text": "README prose passes the copy lint and the publish check still finds no secrets.",
+   "verify": "python3 -I scripts/copy-lint.py README.md && bash scripts/check-publishable.sh"
   }
  ],
  "architecture_decisions": [
@@ -124,6 +160,21 @@
    "id": "AD6",
    "decision": "Fresh JSON telemetry lines and a bench subcommand.",
    "why": "Mad lab: judged on numbers."
+  },
+  {
+   "id": "AD7",
+   "decision": "Git credentials travel as http.extraHeader through GIT_CONFIG_COUNT/KEY/VALUE environment variables on each git child process.",
+   "why": "Keeps the PAT out of argv, the remote URL and .git/config [A-009]."
+  },
+  {
+   "id": "AD8",
+   "decision": "Keep stack as built (Rust workspace, ureq, rusqlite, system git, axum twin).",
+   "why": "A-007: all tests green; nothing in the MVP gaps needs a different stack."
+  },
+  {
+   "id": "AD9",
+   "decision": "List active PRs only; fetch completed parents by id on demand.",
+   "why": "Real repos hold thousands of completed PRs [A-008]."
   }
  ],
  "dependencies": [
@@ -144,17 +195,19 @@
   "git 2.43",
   "127.0.0.1 only",
   "ADOQ_PAT env (fake value in tests)",
-  "DATA_DIR for sqlite and telemetry"
+  "DATA_DIR for sqlite and telemetry",
+  "ADOQ_BUILD_DEFINITION (pipeline id)",
+  "ADOQ_REAL_URL + ADOQ_PAT only for the optional real-org smoke, never in tests"
  ],
  "data_constraints": [
   "No work repos or corporate credentials on this box; fixture repos generated in tests",
   "Telemetry has PR ids only, no names/emails"
  ],
  "unresolved_assumptions": [
-  "ADO retargeting feature is enabled in adopter orgs (default unverified)",
-  "Build validation/pipelines can run on non-PR queue refs, or be triggered via API",
-  "Bot identity can get contribute+force-push rights",
-  "wshm's queue does not already do batched ADO builds"
+  "ADO retargeting feature is enabled in adopter orgs; if not, only the queue works (F2 smoke on a real org settles it)",
+  "Build validation can run on a queue/<n> branch via the builds API with a definition id; if not, F3 falls back to serial",
+  "The bot identity can get contribute and force-push rights; ADO accepts Basic PAT on git HTTPS via http.extraHeader (A-009, assumed)",
+  "wshm's queue does not already do batched ADO builds (F1 reads its code)"
  ],
  "risk_owners": [
   {
@@ -170,8 +223,8 @@
  "operational_owner": "Manu",
  "assumption_tested": {
   "kind": "feasibility",
-  "statement": "The auto-retarget + rebase + batched queue loop can be built correctly as a poll-based headless service on ADO's documented REST surface plus plain git.",
-  "how_tested": "AC3-AC8 run the whole loop against a docs-faithful twin; refuted if rebased stacks come out non-linear, a batch double-completes after restart, or batching needs more builds than serial (AC12 > 0.3)."
+  "statement": "The retarget+rebase+batched-queue loop works as a poll-based headless service on ADO's documented REST surface plus plain git, using the same code path a real org needs.",
+  "how_tested": "AC3-AC8 and AC14-AC18 run the loop against the docs-faithful twin including HTTPS git auth; refuted if stacks come out non-linear, a restart double-completes, or builds_per_merged_pr > 0.3. Real-org behaviour is checked by scripts/smoke.sh when Manu supplies an org, not by the build."
  },
  "untested_risk": {
   "kind": "desirability",

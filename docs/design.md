@@ -1,63 +1,73 @@
 # Design — C0008 r2: `adoq`, an open-source merge queue + stack keeper for Azure DevOps
 
 ## Summary
-`adoq` is a headless, always-on service (and CLI) that watches an ADO repo and (1) auto-retargets and rebases child PRs when their parent PR merges, (2) runs a merge queue that tests PRs on a synthetic merge branch and completes them in order, batching builds when nothing goes wrong. The gap: Pro-Sharp gives one-click retarget but "nothing runs in the background"; ADO has no queue [M-001][M-005]; wshm claims a queue but is unread [M-003]. Rebase is a git operation, not a REST call [X-005]. The POC proves the core loop against a **digital twin** of the ADO REST subset plus real local bare git repos, because this box has no ADO org or credentials. Contribute-vs-build stays open until wshm's queue code is read (roadmap F1).
+`adoq` is a headless, always-on service and CLI that watches an Azure DevOps (ADO) repo. It (1) retargets and rebases child PRs when their parent PR merges and (2) runs a merge queue that tests PRs on a synthetic `queue/<n>` branch and completes them in order, batching builds when nothing goes wrong. ADO has no queue or retarget call [M-005]; Pro-Sharp's extension needs a click and "nothing runs in the background" [M-001][C-001]; wshm's queue is score-and-automerge by README [M-003][C-002].
+
+Migration state: the POC already exists at `projects/ado-stack-queue` (about 2,400 lines of Rust, all tests green [A-007]). The MVP is that core plus what is missing to run it on a real org: git over HTTPS with the PAT, a configurable build definition, retrying failed rebases, and polling only active PRs [A-008]. No new stack.
 
 ## Users & core loop
-Users: ADO developers who stack PRs, and the repo maintainer who wants a queue. Core loop per tick: `poll PRs → reconcile stacks → advance queue → post status`.
-- Stack: child PR targets parent's source branch. Parent completes → bot PATCHes child `targetRefName` to the parent's target, `git rebase --onto <new target> <old parent tip> <child>`, force-push-with-lease, posts status `adoq/stack`.
-- Queue: PR tagged `queue` (label) enters FIFO. Bot builds `queue/<n>` (target tip + batch of PRs merged), runs the build; green → complete each PR; red → bisect the batch, evict the culprit with a failed status, rebuild the rest.
+Users: ADO developers who stack PRs, and the maintainer who wants a queue. Per tick: `poll PRs → reconcile stacks → advance queue → post status`.
+- Stack: child PR targets parent's source branch. Parent completes → PATCH child `targetRefName` to the parent's target, `git rebase --onto`, force-push-with-lease, status `adoq/stack`.
+- Queue: PR labelled `queue` enters FIFO. Bot builds `queue/<n>` (target tip plus a batch of PRs), runs the configured pipeline; green completes each PR; red bisects, evicts the culprit with a failed status, rebuilds the rest.
 
-## POC scope
-In: reconcile engine, git ops (system `git`), SQLite state, ADO client over HTTP, ADO twin (PRs, statuses, refs, builds), CLI (`adoq ls` / `adoq do`), telemetry, bench. Out: real ADO, webhooks (poll only), UI, multi-repo, auth beyond PAT, policy emulation.
+## MVP scope
+P1 = what exists plus F1, F2, F13-F16 (see roadmap). Built: stack keeper (F8), queue with batching and bisection (F9), restart-safe state (F10), CLI/telemetry/bench (F11), ADO twin (F12), README/MIT (F5). To build: read wshm and Pro-Sharp code and decide (F1), smoke script usable on a real org (F2), PAT git auth (F13), build definition config (F14), rebase retry (F15), active-PR polling (F16). Not built because it exists only against the twin: any behaviour of real ADO.
+
+## Phases
+- **P1 MVP**: the above. Done when the smoke script passes on the twin through the real-org code path and runs unchanged on a real org once env vars exist.
+- **P2 Real-org hardening**: speculative builds with serial fallback (F3), service hooks (F4), policy-aware `doctor` (F6), release tarball (F17), TOML config (F18).
+- **P3 Scale and control**: priority and solo labels (F7), several repos per process (F19), eviction comment (F20).
+Manu never has to act for P1 to be built; the real-org run waits on `needs_from_manu` and does not block anything.
 
 ## Architecture
 ```
- adoq-cli ──► core::Engine ◄── Clock port
-              │   (pure state machine: Action -> State, plans effects)
+ adoq CLI ──► core::Engine ◄── Clock port
+              │  (sync state machine: Action -> State, plans effects)
    ┌──────────┼───────────┬──────────────┐
    ▼          ▼           ▼              ▼
  AdoApi     Git port    Builds port    Store port
  (ureq)    (system git) (ADO builds)   (SQLite)
-   │          │           │
-   └──► twin/ado (axum, 127.0.0.1) + bare repos in $DATA_DIR  [tests]
+   │          │ (HTTPS + PAT header)
+   └──► twin-ado (axum, 127.0.0.1): REST 7.1 subset + smart-HTTP git over bare repos  [tests, smoke]
 ```
-Reflex applied in part (see Patterns): the engine is UI-free; all edges are ports with in-memory/recording fakes.
+Crates: `core` (engine, queue, stack, ports; no HTTP imports), `adoq` (CLI, ureq client, git CLI, SQLite, bench), `twin-ado`.
 
 ## Stack
-- Rust 1.100 workspace, crates `core`, `adoq` (bin), `twin-ado` (bin+lib). Why: fast native single binary, easy for an agent to keep correct with types; always-on process must be small.
-- axum 0.8.9 for the twin only [A-001]. ureq 3.5.2 blocking client for the real/twin ADO API [A-003]. rusqlite 0.43.0 with `bundled` for state [A-002]. serde/serde_json, clap. No async in the core: one reconcile loop, rate-limit friendly.
-- git via the system binary (2.43.0 here) incl. `merge-tree --write-tree` [A-004]: no libgit2 to keep rebase semantics identical to what adopters' runners do.
+Unchanged from the build: Rust workspace; ureq 3.5.2 blocking client [A-003]; rusqlite 0.43.0 bundled [A-002]; axum 0.8.9 for the twin only [A-001]; system git 2.43 including `merge-tree --write-tree` [A-004]. Why it stays: fast single binary, tests are green, and no MVP gap needs a different stack (AD8). Git auth uses `http.extraHeader` set through `GIT_CONFIG_COUNT/KEY/VALUE` env vars on each child process, so the PAT is not in argv, the URL or `.git/config` [A-009].
 
 ## Data model
-SQLite `$DATA_DIR/adoq.db`: `pr(id, repo, source, target, state, parent_id NULL, queued_at NULL, last_source_sha)`; `queue_batch(id, ref, base_sha, pr_ids_json, build_id, state)`; `event(ts, kind, pr_id, detail_json)` (audit). Illegal states avoided: a PR is in at most one active batch (UNIQUE on active membership table `batch_member(pr_id UNIQUE WHERE active)`); `parent_id` is derived each tick, never trusted from cache.
+SQLite `$DATA_DIR/adoq.db` (as built): queue entries, one active batch, posted statuses, stack failures keyed to the child's tip sha, a sequence table for `queue/<n>`, a paused flag, and an `event` audit table. A PR is in at most one batch; cached parent ids are never trusted: the stack graph is derived each tick. F15 adds a failure kind (conflict vs transient) so only transient failures retry.
 
 ## Interfaces
-CLI: `adoq --config adoq.toml run [--once]`, `adoq ls` (JSON: stacks, queue, batches), `adoq do <Action> [json]` with Actions `Tick`, `Enqueue{pr}`, `Dequeue{pr}`, `Pause`. Refusals list valid actions. NDJSON on stdio.
-ADO calls used (REST 7.1): list PRs, update PR (`targetRefName`, `status`, `completionOptions`) [X-001], create PR status [X-002], create/get build, get refs.
-Twin extra control endpoints (non-ADO, `/_twin/*`): create PR, complete-as-human, set build outcome by ref, set flags (`retargeting=off`, `rate_limit=N`).
+CLI: `adoq run [--once] [--interval-secs]`, `adoq ls` (JSON stacks/queue/batches), `adoq do <Action> [json]` (Tick, Enqueue, Dequeue, Pause, Resume; unknown action exits non-zero listing valid ones), `adoq bench`. Config by flag or env; token only from `ADOQ_PAT`. New: `ADOQ_BUILD_DEFINITION`. ADO REST 7.1 calls: list/get/update PR, PR labels, PR statuses, create/get build. Twin control endpoints under `/_twin/*` (create PR, complete as human, set build outcome, flags `retargeting`, `rate_limit`, new `drop_next_push`).
 
-## Fakes for external services
-`twins/ado/` (also the crate `twin-ado`): follows Microsoft Learn Update-a-pull-request and PR-Statuses pages [A-005][X-001][X-002]: Basic PAT auth (401 without), `api-version` required (400), 404 unknown PR/repo, `$top/$skip` pagination, `targetRefName` silently ignored when the retargeting flag is off, 409 on completing with stale `lastMergeSourceCommit`, 429 with `Retry-After` after a configurable request budget, builds queued→inProgress→completed with scripted outcome per branch. Merges done with real git in bare repos. Not faithful: policies, permissions, reviewer-vote reset, build triggers on non-PR refs [A-006]. Real ADO integration = roadmap F2.
+## External services
+- Azure DevOps REST + git over HTTPS: real client behind `AdoApi`/`Git`/`Builds`, credential from `ADOQ_PAT`. Twin: `twins/ado/` follows Microsoft Learn Update-a-pull-request and PR-Statuses pages [A-005][X-001][X-002]: Basic PAT (401), `api-version` required (400), 404, `$top/$skip`, `targetRefName` ignored when retargeting is off, 409 on stale source commit, 429 with `Retry-After`, scripted build outcomes, real bare repos. P1 adds smart-HTTP git with Basic auth to the twin. Not faithful: policies, permissions, vote reset, builds on non-PR refs [A-006]; these are recorded under 'Known fidelity gaps' by F2.
+- Needs from Manu (non-blocking): personal ADO org, test repo, pipeline id, PAT in `ADOQ_PAT`.
 
 ## Performance targets
-Reconcile tick on 50 PRs / 10 stacks: p50 < 50 ms excluding git; idle RSS < 30 MB; one rebase+push of a 200-commit repo < 1 s. Efficiency number: builds per merged PR in a batch of 4 green PRs ≤ 0.3 (naive serial = 1.0).
+Idle tick on 3 active PRs in a repo of 500 completed: at most 10 read requests (F16). Tick p50 on 50 PRs under 50 ms excluding git and twin cost (built bench shows about 70-145 ms with the twin spawning git per PR, so this target is measured on adoq's side only; unknown until separated). Idle RSS under 30 MB (built: 8.7 MB in bench). Builds per merged PR on 4 green PRs at most 0.3 (built: 0.25).
 
 ## Security & data
-No secrets in repo; PAT read from env `ADOQ_PAT`, never logged (test greps logs). Twin listens only on 127.0.0.1. Bot pushes only `queue/*` temp branches and force-pushes (with lease) only branches of PRs it is stacking; never touches default branches except via PR completion API. This box holds no work repos (constraint): only generated fixture repos.
-
-## Success metrics
-1. Telemetry `$DATA_DIR/telemetry.jsonl` (no personal data, PR ids only): `tick{ms,prs}`, `retarget{pr,ok}`, `rebase{pr,conflict,ms}`, `batch{size,result,builds}`, `merge{pr,wait_s}`. The one number: **median seconds from parent merge to child retargeted+rebased** (target < 1 tick interval).
-2. Bench: `deploy.json` bench `cargo run -q --release -p adoq -- bench`, last line JSON `{"tick_p50_ms":..,"rss_mb":..,"builds_per_merged_pr":..}`.
-3. Factory per-delivery ledger (PRs, LOC, comments, tests, review defects, tokens, $ per task) applies via `ilf metrics`.
-
-## Patterns
-- reflex: applied in part. No UI, but the interactive-state logic is a UI-free core with Action/State, ports for ADO/git/builds/store/time, and `adoq ls` / `adoq do` driving it; behaviour tests via CLI with the twin as fixtures. No ViewModel tree/Elm views (no screens).
-- bombadil: not applied: no browser UI; spec.json has no UI invariants.
-- codex-cross-review: rejected pattern, not applied.
+PAT from env only; never in argv, URLs, `.git/config`, logs, telemetry or db (AC14 greps all of them). `ADOQ_LOOPBACK_ONLY=1` refuses non-loopback ADO addresses; tests set it. Bot pushes only `queue/*` and branches of PRs it is stacking, force-push with lease only. This box holds no work repos or corporate credentials: fixture repos only. The real-org smoke uses a personal org and branches prefixed `adoq-smoke/`.
 
 ## Risks
-Retargeting disabled in adopter orgs → stacking infeasible [X-001][A-006]. Bypass-policies leaks the queue gate [X-004]. Force-push resets votes [X-003]. Speculative builds on non-PR refs unproven. Rate limits unknown. wshm may already cover the queue [M-003]. Demand weak/unquantified [M].
+Retargeting disabled in an org → stacking infeasible [X-001][A-006]. Bypass-policies permission leaks the queue gate [X-004]. Force-push may reset votes [X-003]. Builds on a `queue/<n>` branch may not trigger the pipeline (F3 falls back to serial). Twin-vs-ADO drift: the green suite shows internal consistency only [X-001][X-004]. wshm may already cover the queue (F1 reads its code). Demand is unmeasured. Optimistic assumption: the PAT over `http.extraHeader` is accepted by ADO git; if wrong, F13's header changes to a credential helper and nothing else moves.
 
-## What the POC proves / does not prove
-Proves (feasibility): the loop parent-merge → retarget → real git rebase → status, and a batched queue with bisection and fewer builds, all correct under a faithful-to-docs REST twin, including conflicts, retargeting-off, 429 and restart recovery. Does not prove: real ADO behaviour (flags, permissions, build triggers, policies), demand, adopter acceptance of a bot with force-push rights, or that wshm/Pro-Sharp don't already suffice.
+## Success metrics
+1. Telemetry `$DATA_DIR/telemetry.jsonl` (as built, `docs/telemetry.md`): `tick{ms,prs}`, `retarget{pr,ok}`, `rebase{pr,conflict,ms}`, `batch{size,result,builds}`, `merge{pr,wait_s}`; no personal data. The one number: median seconds from parent merge to child retargeted and rebased (target under one tick interval).
+2. Bench: deploy.json `bench` = `cargo run -q --release -p adoq -- bench`; last stdout line `{"builds_per_merged_pr":..,"rss_mb":..,"tick_p50_ms":..}` (AC12).
+3. The factory's per-delivery ledger (PRs, LOC, comments, tests, review defects, tokens and $ per task) applies via `ilf metrics`.
+
+## Patterns
+- reflex: applied in part. No screens, but the engine is a UI-free Action/State core with ports for ADO, git, builds, store and time; `adoq ls` / `adoq do` drive it; behaviour tests go through the CLI with twin fixtures only (AC9). No ViewModel tree.
+- bombadil: not applied: no browser UI, so spec.json has no UI invariants.
+- ios-github-runners: not applied: no iOS or watchOS code; Rust service for Linux.
+- codex-cross-review: rejected pattern, not applied.
+
+## Changes in this revision
+- Migrate mode: the POC repo is read as built; its 13 criteria pass (A-007). Features F5, F8-F12 are marked `built`; roadmap moves from v1 to the phased v2 schema with no POC phase.
+- New P1 features F13-F16 come from real gaps in the code and progress log [A-008]: no git credential, hard-coded build definition, no rebase retry, full PR listing each tick.
+- Old F1/F2 stay in P1 (decision and real-org smoke); F2 now has a twin-runnable smoke script so it never waits on Manu.
+- Old F3, F4, F6 move to P2; F7 to P3; F5 split: README/MIT is built, the release tarball is F17.
+- Spec adds AC14-AC20; holdout adds long-history, flaky-push and smoke journeys. No proposal notes file exists for this case.
