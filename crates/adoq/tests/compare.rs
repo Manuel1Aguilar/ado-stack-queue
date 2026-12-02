@@ -15,6 +15,21 @@ fn section(doc: &str, prefix: &str) -> String {
     rest[..end].to_string()
 }
 
+/// The text with fenced code blocks removed, so prose checks cannot be satisfied inside a fence.
+fn without_fences(text: &str) -> String {
+    let mut out = String::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Backticked tokens that look like repo file paths: contain '/' and a dot, or a known root file.
 fn cited_paths(text: &str) -> Vec<&str> {
     text.split('`')
@@ -34,9 +49,17 @@ fn compare_lists_each_tool_with_code_facts() {
     for tool in ["wshm", "Pro-Sharp"] {
         let s = section(&doc, tool);
         let lower = s.to_lowercase();
-        assert!(lower.contains("licence:"), "{tool}: add a 'Licence:' line");
-        for topic in ["retarget", "rebase", "queue", "batching"] {
-            assert!(lower.contains(topic), "{tool}: add a row for {topic}");
+        let licence = s
+            .lines()
+            .find_map(|l| l.trim_start_matches("- ").strip_prefix("Licence:"))
+            .unwrap_or_else(|| panic!("{tool}: add a 'Licence:' line"));
+        assert!(licence.trim().len() > 2, "{tool}: Licence line is empty");
+        for topic in ["Retarget", "Rebase", "Queue", "Batching"] {
+            let row = s
+                .lines()
+                .find(|l| l.starts_with(&format!("| {topic} |")))
+                .unwrap_or_else(|| panic!("{tool}: add a table row for {topic}"));
+            assert!(row.len() > 40, "{tool}: {topic} row says nothing");
         }
         assert!(s.contains("Gap vs"), "{tool}: add a 'Gap vs' line");
         assert!(
@@ -70,12 +93,17 @@ fn compare_states_what_was_read() {
 #[test]
 fn readme_compares_states_decision_and_links() {
     let readme = read("README.md");
-    let s = section(&readme, "How it compares").to_lowercase();
+    let s = without_fences(&section(&readme, "How it compares")).to_lowercase();
+    let decided = s.contains("decided to build") || s.contains("decided to contribute");
     assert!(
-        s.contains("decided to build") || s.contains("decided to contribute"),
+        decided,
         "state the decision in 'How it compares': 'decided to build' or 'decided to contribute'"
     );
-    assert!(s.contains("](docs/compare.md)"), "link docs/compare.md from 'How it compares'");
+    assert!(
+        !s.contains("not decided") && !s.contains("have not decided") && !s.contains("undecided"),
+        "the decision is negated or open"
+    );
+    assert!(s.contains("](docs/compare.md)"), "link docs/compare.md from 'How it compares' (outside a code fence)");
     assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/compare.md").exists());
 }
 
@@ -84,4 +112,18 @@ fn readme_no_longer_claims_readme_only() {
     let s = section(&read("README.md"), "How it compares").to_lowercase();
     assert!(!s.contains("readme files only"), "drop the 'README files only' caveat");
     assert!(!s.contains("code was not read"), "drop the 'code was not read' caveat");
+}
+
+#[test]
+fn without_fences_drops_fenced_text() {
+    let t = "a\n```\n](docs/compare.md)\n```\nb\n";
+    let out = without_fences(t);
+    assert!(!out.contains("compare.md") && out.contains('a') && out.contains('b'));
+}
+
+#[test]
+fn compare_cites_pro_sharp_retarget_button_in_stackmap() {
+    let s = section(&read("docs/compare.md"), "Pro-Sharp");
+    let row = s.lines().find(|l| l.starts_with("| Retarget |")).expect("retarget row");
+    assert!(row.contains("src/ui/pr/StackMap.tsx") && !row.contains("Actions.tsx"));
 }

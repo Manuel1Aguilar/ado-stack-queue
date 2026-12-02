@@ -29,7 +29,7 @@ On `--apply`, the queue picks the top-scored PR above a threshold of 15 and then
 
 | Topic | What the code does |
 |---|---|
-| Retarget | `retarget()` in `src/core/api/services.ts` sends one pull request update with a new `targetRefName`. It runs from a button in the PR page UI (`src/ui/pr/Actions.tsx`), not on a schedule. |
+| Retarget | `retarget()` in `src/core/api/services.ts` sends one pull request update with a new `targetRefName`. It runs from a button in the PR page UI (`src/ui/pr/StackMap.tsx`), not on a schedule. |
 | Rebase | No code found that rebases or pushes. `src/core/stack/detect.ts` marks a child `parent-ahead` or `parent-merged` (health values in `src/core/stack/types.ts`) so a person can act. The only rebase hits are the merge-strategy choices offered on completion (`src/ui/pr/Actions.tsx`). |
 | Queue | No merge queue. `postGateStatus()` in `src/core/api/services.ts` posts a "parent merged" PR status that a branch policy can require, which blocks a child until its parent completes. It does not order or build anything. |
 | Batching | No code found. |
