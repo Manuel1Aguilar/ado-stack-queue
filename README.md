@@ -90,12 +90,12 @@ Telemetry is one JSON line per event in `$DATA_DIR/telemetry.jsonl`. The fields 
 
 ## How it compares
 
-Both tools below were compared from their README files only. Their code was not read, so a feature missing from this table may exist in the code.
+We read the code of both tools below and decided to build `adoq`; there was no code to contribute to. Neither retargets and rebases without a click, and neither builds a queue in batches. File paths and commits are in [docs/compare.md](docs/compare.md).
 
-| Tool | Licence | What its README says | Gap `adoq` targets |
+| Tool | Licence | What its code does | Gap `adoq` targets |
 |---|---|---|---|
-| [Pro-Sharp Azure DevOps Stacked Pull Requests](https://github.com/Pro-Sharp/ado-stacked-pull-requests-extension) | MIT | Detects that a parent merged and offers a one-click retarget of the child. Flags a child that needs a rebase. "Nothing runs in the background." | `adoq` retargets and rebases without a click |
-| [wshm](https://github.com/wshm-dev/wshm) | Apache-2.0 | Lists Azure DevOps as a forge. Has a scored merge queue that promotes green PRs. No stacking or batched queue builds mentioned. | `adoq` builds a batch on a temporary `queue/<n>` branch and bisects on failure |
+| [Pro-Sharp Azure DevOps Stacked Pull Requests](https://github.com/Pro-Sharp/ado-stacked-pull-requests-extension) | MIT | Detects that a parent merged and retargets the child on a click. Flags a child that needs a rebase but never rebases. Runs only while a PR page is open. | `adoq` retargets and rebases without a click |
+| [wshm](https://github.com/wshm-dev/wshm) | Apache-2.0 | Lists Azure DevOps as a forge. Its merge queue scores and ranks PRs; the merge step is not implemented. No stacking, rebase or batched builds. | `adoq` builds a batch on a temporary `queue/<n>` branch and bisects on failure |
 
 Azure DevOps itself has neither a merge queue nor a retarget API call that does this for you. The Visual Studio Marketplace was not searched, so other extensions may exist.
 

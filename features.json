@@ -89,7 +89,7 @@
       "id": "F1",
       "kind": "roadmap",
       "text": "Read wshm's ADO queue and Pro-Sharp code; decide contribute vs build",
-      "passes": false
+      "passes": true
     },
     {
       "id": "F2",

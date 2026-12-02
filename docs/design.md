@@ -1,7 +1,7 @@
 # Design — C0008 r2: `adoq`, an open-source merge queue + stack keeper for Azure DevOps
 
 ## Summary
-`adoq` is a headless, always-on service and CLI that watches an Azure DevOps (ADO) repo. It (1) retargets and rebases child PRs when their parent PR merges and (2) runs a merge queue that tests PRs on a synthetic `queue/<n>` branch and completes them in order, batching builds when nothing goes wrong. ADO has no queue or retarget call [M-005]; Pro-Sharp's extension needs a click and "nothing runs in the background" [M-001][C-001]; wshm's queue is score-and-automerge by README [M-003][C-002].
+`adoq` is a headless, always-on service and CLI that watches an Azure DevOps (ADO) repo. It (1) retargets and rebases child PRs when their parent PR merges and (2) runs a merge queue that tests PRs on a synthetic `queue/<n>` branch and completes them in order, batching builds when nothing goes wrong. ADO has no queue or retarget call [M-005]; Pro-Sharp's extension needs a click and "nothing runs in the background" [M-001][C-001]; wshm's queue scores and ranks PRs and its merge step is not implemented (code read in F1, docs/compare.md) [M-003][C-002].
 
 Migration state: the POC already exists at `projects/ado-stack-queue` (about 2,400 lines of Rust, all tests green [A-007]). The MVP is that core plus what is missing to run it on a real org: git over HTTPS with the PAT, a configurable build definition, retrying failed rebases, and polling only active PRs [A-008]. No new stack.
 
@@ -11,7 +11,7 @@ Users: ADO developers who stack PRs, and the maintainer who wants a queue. Per t
 - Queue: PR labelled `queue` enters FIFO. Bot builds `queue/<n>` (target tip plus a batch of PRs), runs the configured pipeline; green completes each PR; red bisects, evicts the culprit with a failed status, rebuilds the rest.
 
 ## MVP scope
-P1 = what exists plus F1, F2, F13-F16 (see roadmap). Built: stack keeper (F8), queue with batching and bisection (F9), restart-safe state (F10), CLI/telemetry/bench (F11), ADO twin (F12), README/MIT (F5). To build: read wshm and Pro-Sharp code and decide (F1), smoke script usable on a real org (F2), PAT git auth (F13), build definition config (F14), rebase retry (F15), active-PR polling (F16). Not built because it exists only against the twin: any behaviour of real ADO.
+P1 = what exists plus F1, F2, F13-F16 (see roadmap). Built: stack keeper (F8), queue with batching and bisection (F9), restart-safe state (F10), CLI/telemetry/bench (F11), ADO twin (F12), README/MIT (F5). F1 done: code read, decision is build (docs/compare.md). To build: smoke script usable on a real org (F2), PAT git auth (F13), build definition config (F14), rebase retry (F15), active-PR polling (F16). Not built because it exists only against the twin: any behaviour of real ADO.
 
 ## Phases
 - **P1 MVP**: the above. Done when the smoke script passes on the twin through the real-org code path and runs unchanged on a real org once env vars exist.
@@ -52,7 +52,7 @@ Idle tick on 3 active PRs in a repo of 500 completed: at most 10 read requests (
 PAT from env only; never in argv, URLs, `.git/config`, logs, telemetry or db (AC14 greps all of them). `ADOQ_LOOPBACK_ONLY=1` refuses non-loopback ADO addresses; tests set it. Bot pushes only `queue/*` and branches of PRs it is stacking, force-push with lease only. This box holds no work repos or corporate credentials: fixture repos only. The real-org smoke uses a personal org and branches prefixed `adoq-smoke/`.
 
 ## Risks
-Retargeting disabled in an org → stacking infeasible [X-001][A-006]. Bypass-policies permission leaks the queue gate [X-004]. Force-push may reset votes [X-003]. Builds on a `queue/<n>` branch may not trigger the pipeline (F3 falls back to serial). Twin-vs-ADO drift: the green suite shows internal consistency only [X-001][X-004]. wshm may already cover the queue (F1 reads its code). Demand is unmeasured. Optimistic assumption: the PAT over `http.extraHeader` is accepted by ADO git; if wrong, F13's header changes to a credential helper and nothing else moves.
+Retargeting disabled in an org → stacking infeasible [X-001][A-006]. Bypass-policies permission leaks the queue gate [X-004]. Force-push may reset votes [X-003]. Builds on a `queue/<n>` branch may not trigger the pipeline (F3 falls back to serial). Twin-vs-ADO drift: the green suite shows internal consistency only [X-001][X-004]. wshm does not cover the queue: F1 read its code and its merge step is not implemented (docs/compare.md). Demand is unmeasured. Optimistic assumption: the PAT over `http.extraHeader` is accepted by ADO git; if wrong, F13's header changes to a credential helper and nothing else moves.
 
 ## Success metrics
 1. Telemetry `$DATA_DIR/telemetry.jsonl` (as built, `docs/telemetry.md`): `tick{ms,prs}`, `retarget{pr,ok}`, `rebase{pr,conflict,ms}`, `batch{size,result,builds}`, `merge{pr,wait_s}`; no personal data. The one number: median seconds from parent merge to child retargeted and rebased (target under one tick interval).
