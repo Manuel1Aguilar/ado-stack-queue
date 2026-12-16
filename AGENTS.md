@@ -12,3 +12,4 @@
   from the provider's public docs. No real credentials, no paid calls.
 - Web app or service: keep `deploy.json` (`build`, `start` serving on 127.0.0.1:$PORT with
   data under $DATA_DIR, `health`). Every integrated commit is deployed as the tailnet preview.
+- Reflex: not used for this CLI; required if it gets a user interface. See `CLAUDE.md`. Playbook: `~/projects/infra/reflex/`.
